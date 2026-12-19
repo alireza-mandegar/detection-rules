@@ -1,0 +1,152 @@
+[metadata]
+creation_date = "2026/12/19"
+integration = ["endpoint"]
+maturity = "development"
+updated_date = "2026/12/19"
+
+[rule]
+author = ["alireza-mandegar"]
+description = """
+Detects the creation or modification of Linux SSH `authorized_keys` and `authorized_keys2` files by shells, file
+utilities (including `tee`, `cp`, `mv`, and `install`), scripting runtimes, and text editors. Adversaries use these
+ordinary tools to add their own public key and keep persistence on a host, so relying on `bash` and `cat` alone
+misses common variants of this technique.
+"""
+from = "now-9m"
+index = ["logs-endpoint.events.file*"]
+language = "eql"
+license = "Elastic License v2"
+name = "Linux SSH Authorized Keys Modification via Utility or Script"
+note = """## Triage and analysis
+
+> **Disclaimer**:
+> This investigation guide was created with AI assistance and reviewed for accuracy. Validate it against your own environment before relying on it.
+
+### Investigating Linux SSH Authorized Keys Modification via Utility or Script
+
+SSH `authorized_keys` files decide which public keys can log in without a password. An attacker who can write to one
+can add their own key and return later without a password. This rule looks for that write when it is performed by a
+shell, a file utility, a scripting runtime, or an editor, not just by `bash` or `cat`.
+
+### Possible investigation steps
+
+- Check `file.path`, `user.name`, and `process.executable` in the alert to see whose key file changed and which tool changed it.
+- Read `process.command_line` and `process.args` to see whether the command appended a key, replaced the whole file, or copied a prepared file into place.
+- Compare the file contents with a known-good copy and look for keys you do not recognise.
+- Review recent SSH logins for the affected account, especially logins from unusual source addresses.
+- Check the parent process tree: a web server, mail service, or unknown binary spawning `tee` or `python` to edit a key file is a stronger signal than an administrator's interactive session.
+- Look for related changes around the same time, such as new accounts, cron jobs, systemd units, or changes to `sshd_config`.
+
+### False positive analysis
+
+- Administrators legitimately edit `authorized_keys` with `vi`, `vim`, `nano`, or `cp`. Confirm the change with the owner before treating it as malicious.
+- Configuration management tools (Ansible, Puppet, Chef) and cloud guest agents rewrite key files as part of normal management. Paths under `ansible`, `puppet`, `chef`, `/nix/store`, `/var/lib/docker`, and known agent executables are excluded; add your own tools as exceptions if they are noisy.
+- Software installers and image builds may create key files during provisioning. Scope the rule with host or user exceptions where provisioning is expected.
+- If a specific editor or runtime is consistently benign in your environment, add a Detection Engine exception for that `process.executable` rather than removing the tool from the query.
+
+### Response and remediation
+
+- Remove any unrecognised public key from the affected `authorized_keys` file and verify the file owner and permissions.
+- Disable or rotate credentials for accounts whose keys were added, and revoke active sessions for those accounts.
+- Isolate the host if the change is linked to other suspicious activity, and preserve the file, process command line, and relevant logs before cleanup.
+- Investigate how the process gained access to the key file, then fix that weakness (for example, exposed services, weak passwords, or excessive sudo rights).
+- Escalate to the incident response team if unauthorised keys are confirmed.
+"""
+references = ["https://attack.mitre.org/techniques/T1098/004/"]
+risk_score = 47
+rule_id = "466f6921-7463-45b3-8592-9e25292f6812"
+setup = """## Setup
+
+This rule requires file events from the Elastic Defend integration.
+
+### Elastic Defend Integration Setup
+
+Elastic Defend is integrated into the Elastic Agent using Fleet. Upon configuration, the integration allows the Elastic Agent to monitor events on your host and send data to the Elastic Security app.
+
+#### Prerequisite Requirements:
+- Fleet is required for Elastic Defend.
+- To configure Fleet Server refer to the [documentation](https://www.elastic.co/guide/en/fleet/current/fleet-server.html).
+
+#### The following steps should be executed in order to add the Elastic Defend integration on a Linux System:
+- Go to the Kibana home page and click "Add integrations".
+- In the query bar, search for "Elastic Defend" and select the integration to see more details about it.
+- Click "Add Elastic Defend".
+- Configure the integration name and optionally add a description.
+- Select the type of environment you want to protect, either "Traditional Endpoints" or "Cloud Workloads".
+- Select a configuration preset. Each preset comes with different default settings for Elastic Agent, you can further customize these later by configuring the Elastic Defend integration policy. [Helper guide](https://www.elastic.co/guide/en/security/current/configure-endpoint-integration-policy.html).
+- We suggest selecting "Complete EDR (Endpoint Detection and Response)" as a configuration setting, that provides "All events; all preventions".
+- Enter a name for the agent policy in "New agent policy name". If other agent policies already exist, you can click the "Existing hosts" tab and select an existing policy instead.
+For more details on Elastic Agent configuration settings, refer to the [helper guide](https://www.elastic.co/guide/en/fleet/8.10/agent-policy.html).
+- Click "Save and Continue".
+- To complete the integration, select "Add Elastic Agent to your hosts" and continue to the next section to install the Elastic Agent on your hosts.
+For more details on Elastic Defend refer to the [helper guide](https://www.elastic.co/guide/en/security/current/install-endpoint.html).
+"""
+severity = "medium"
+tags = [
+    "Domain: Endpoint",
+    "OS: Linux",
+    "Use Case: Threat Detection",
+    "Tactic: Persistence",
+    "Tactic: Lateral Movement",
+    "Data Source: Elastic Defend",
+    "Resources: Investigation Guide",
+    "Noise: Medium",
+    "Performance: Normal",
+    "Rule Type: Event Correlation (EQL)",
+    "Platform: Linux",
+]
+timestamp_override = "event.ingested"
+type = "eql"
+query = '''
+file where host.os.type == "linux" and event.type in ("creation", "change") and
+  file.name in ("authorized_keys", "authorized_keys2") and
+  process.name like~ (
+    "bash", "sh", "dash", "zsh", "ksh", "cat",
+    "tee", "cp", "mv", "install", "rsync", "sed",
+    "python*", "perl", "ruby", "node*", "php", "lua",
+    "vi", "vim*", "nvim", "nano", "emacs*", "ed", "joe", "pico"
+  ) and
+  not (
+    process.executable like~ (
+      "/nix/store/*", "/var/lib/docker/*", "/opt/puppetlabs/*", "/opt/chef/*",
+      "/usr/bin/google_guest_agent", "/opt/jc/bin/*"
+    ) or
+    file.path like~ ("*backup*", "*ansible*", "*puppet*")
+  )
+'''
+
+[[rule.threat]]
+framework = "MITRE ATT&CK"
+
+[[rule.threat.technique]]
+id = "T1098"
+name = "Account Manipulation"
+reference = "https://attack.mitre.org/techniques/T1098/"
+
+[[rule.threat.technique.subtechnique]]
+id = "T1098.004"
+name = "SSH Authorized Keys"
+reference = "https://attack.mitre.org/techniques/T1098/004/"
+
+[rule.threat.tactic]
+id = "TA0003"
+name = "Persistence"
+reference = "https://attack.mitre.org/tactics/TA0003/"
+
+[[rule.threat]]
+framework = "MITRE ATT&CK"
+
+[[rule.threat.technique]]
+id = "T1021"
+name = "Remote Services"
+reference = "https://attack.mitre.org/techniques/T1021/"
+
+[[rule.threat.technique.subtechnique]]
+id = "T1021.004"
+name = "SSH"
+reference = "https://attack.mitre.org/techniques/T1021/004/"
+
+[rule.threat.tactic]
+id = "TA0008"
+name = "Lateral Movement"
+reference = "https://attack.mitre.org/tactics/TA0008/"
